@@ -36,6 +36,19 @@ class Net(nn.Module):
         self.conv2 = nn.Conv2d(20, 50, 5, 1)
         self.fc1 = nn.Linear(4*4*50, 500)
         self.fc2 = nn.Linear(500, 10)
+        self._initialize_weights()
+
+    def _initialize_weights(self):
+        """Kaiming初始化权重"""
+        for m in self.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+                if m.bias is not None:
+                    nn.init.constant_(m.bias, 0)
+            elif isinstance(m, nn.Linear):
+                nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+                if m.bias is not None:
+                    nn.init.constant_(m.bias, 0)
 
     def forward(self, x):
         x = F.relu(self.conv1(x))
@@ -121,14 +134,16 @@ def test(model, test_loader, show_progress=True):
     return accuracy
 
 
-def test_with_predictions(model, test_loader):
+def test_with_predictions(model, test_loader, show_progress=True):
     """测试模型并返回预测结果和真实标签，用于混淆矩阵"""
     model.eval()
     all_preds = []
     all_targets = []
     
+    iterator = tqdm(test_loader, desc="测试进度") if show_progress else test_loader
+    
     with torch.no_grad():
-        for data, target in test_loader:
+        for data, target in iterator:
             output = model(data.to(device))
             pred = output.data.max(1)[1]
             all_preds.extend(pred.cpu().numpy())
@@ -146,7 +161,7 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
     train_loader, test_loader = load_fashion_mnist(batch_size=batch_size)
     model = Net().to(device)
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     best_accuracy = 0
     
     # 记录训练历史
@@ -319,7 +334,7 @@ def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
 
 
 def convert_to_mdnn(model, test_loader):
-    """将 DNN 转换为忆阻神经网络 (MDNN)"""
+    """将 DNN 转换为忆阻神经网络 (MDNN)，返回模型、准确率和预测结果"""
     print("\n" + "="*60)
     print("第2步: 将 DNN 转换为忆阻神经网络 (MDNN)")
     print("="*60)
@@ -348,15 +363,33 @@ def convert_to_mdnn(model, test_loader):
     print("正在调优 MDNN...")
     patched_model.tune_()
     
-    print("\n测试 MDNN 准确率 (可能需要较长时间)...")
-    mdnn_accuracy = test(patched_model, test_loader)
+    print("\n测试 MDNN 并获取预测结果 (可能需要较长时间)...")
+    # 使用test_with_predictions同时获取预测结果和准确率
+    mdnn_preds, mdnn_targets = test_with_predictions(patched_model, test_loader)
+    mdnn_accuracy = 100. * float(np.sum(mdnn_preds == mdnn_targets)) / float(len(mdnn_targets))
     print(f"MDNN 测试准确率: {mdnn_accuracy:.2f}%")
     
-    return patched_model, mdnn_accuracy
+    return patched_model, mdnn_accuracy, mdnn_preds, mdnn_targets
+
+
+def set_seed(seed=42):
+    """设置随机种子确保可复现性"""
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed) if torch.cuda.is_available() else None
+    np.random.seed(seed)
+    import random
+    random.seed(seed)
+    # 确保CuDNN的确定性
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    print(f"随机种子已设置为: {seed}")
 
 
 def main():
     """主函数"""
+    # 设置随机种子
+    set_seed(42)
+    
     print("="*60)
     print("MemTorch Fashion-MNIST 演示")
     print("="*60)
@@ -387,16 +420,13 @@ def main():
     dnn_preds, dnn_targets = test_with_predictions(model, test_loader)
     
     # 2. 转换为 MDNN
-    mdnn_model, mdnn_accuracy = convert_to_mdnn(model, test_loader)
+    mdnn_model, mdnn_accuracy, mdnn_preds, mdnn_targets = convert_to_mdnn(model, test_loader)
     
     # 绘制DNN vs MDNN准确率对比
     plot_accuracy_comparison(dnn_accuracy, mdnn_accuracy, save_path='accuracy_comparison.png')
     
-    # 获取MDNN的预测结果（用于混淆矩阵）
-    print("\n获取MDNN预测结果用于混淆矩阵...")
-    mdnn_preds, mdnn_targets = test_with_predictions(mdnn_model, test_loader)
-    
-    # 绘制混淆矩阵
+    # 直接使用MDNN测试时获取的预测结果绘制混淆矩阵
+    print("\n使用MDNN测试结果绘制混淆矩阵...")
     plot_confusion_matrix(mdnn_targets, mdnn_preds, save_path='confusion_matrix.png')
     
     print("\n" + "="*60)
@@ -410,3 +440,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    

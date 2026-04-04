@@ -92,17 +92,37 @@ source .venv/bin/activate
 
 ```bash
 # 基础依赖
-pip install torch torchvision numpy tqdm
-
-# 安装 MemTorch CPU 版本
-pip install memtorch
-
-# 或安装 MemTorch GPU 版本（需要 CUDA）
-pip install memtorch-cuda
+pip install torch torchvision numpy tqdm matplotlib seaborn scikit-learn pandas
 ```
 
-### 3. 验证安装
+#### 安装 MemTorch（重要注意事项）
 
+MemTorch 安装时需要注意 sklearn 版本兼容问题，请按以下步骤操作：
+
+**Windows PowerShell:**
+```powershell
+# 1. 设置环境变量允许 sklearn 旧包安装
+$env:SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL="True"
+
+# 2. 安装 memtorch-cpu（必须使用 --no-build-isolation）
+pip install memtorch-cpu --no-build-isolation
+```
+
+**Linux/macOS:**
+```bash
+# 1. 设置环境变量
+export SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL=True
+
+# 2. 安装 memtorch-cpu
+pip install memtorch-cpu --no-build-isolation
+```
+
+**⚠️ 安装陷阱说明：**
+- `--no-build-isolation` 参数必须添加，否则会出现编译错误
+- `SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL` 环境变量必须设置，否则 pip 会阻止安装
+- 不要直接使用 `pip install memtorch`，这会安装包含 CUDA 的版本，可能导致兼容性问题
+
+**验证安装：**
 ```bash
 python -c "import memtorch; print(memtorch.__version__)"
 ```
