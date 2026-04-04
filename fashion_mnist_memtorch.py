@@ -161,7 +161,7 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
     train_loader, test_loader = load_fashion_mnist(batch_size=batch_size)
     model = Net().to(device)
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)#新增weight decay
     best_accuracy = 0
     
     # 记录训练历史
