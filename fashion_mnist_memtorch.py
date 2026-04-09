@@ -22,20 +22,79 @@ from memtorch.mn.Module import patch_model
 from memtorch.map.Input import naive_scale
 from memtorch.map.Parameter import naive_map
 
+# 尝试导入 medmnist（可选依赖）
+try:
+    import medmnist
+    from medmnist import INFO, Evaluator
+    MEDMNIST_AVAILABLE = True
+except ImportError:
+    MEDMNIST_AVAILABLE = False
+    print("警告: medmnist 包未安装，MedMNIST 功能不可用。运行: pip install medmnist")
 
 # 设置设备
 device = torch.device('cpu' if 'cpu' in memtorch.__version__ else 'cuda')
 print(f"使用设备: {device}")
 
+# ==========================================
+# 数据集模式配置 - 修改此处切换数据集
+# ==========================================
+# 可选值: 'fashion_mnist' 或 'med_mnist'
+DATASET_MODE = 'med_mnist'  # <-- 修改这里切换模式
+
+# MedMNIST 子数据集配置（仅在 DATASET_MODE='med_mnist' 时生效）
+# 可选: 'pathmnist', 'chestmnist', 'dermamnist', 'octmnist', 
+#       'pneumoniamnist', 'retinamnist', 'breastmnist', 'bloodmnist',
+#       'tissuemnist', 'organamnist', 'organcmnist', 'organsmnist'
+MEDMNIST_DATASET = 'bloodmnist'
+
+# 根据数据集获取类别信息
+def get_dataset_config():
+    """获取当前数据集配置"""
+    if DATASET_MODE == 'fashion_mnist':
+        return {
+            'name': 'Fashion-MNIST',
+            'num_classes': 10,
+            'num_channels': 1,
+            'class_names': ['T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat',
+                           'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot'],
+            'image_size': 28
+        }
+    elif DATASET_MODE == 'med_mnist':
+        if not MEDMNIST_AVAILABLE:
+            raise ImportError("medmnist 包未安装，无法使用 MedMNIST 数据集")
+        
+        info = INFO[MEDMNIST_DATASET]
+        dataset_display_name = MEDMNIST_DATASET.replace('mnist', '-MNIST').title()
+        
+        # MedMNIST 中 RGB 3 通道的数据集
+        rgb_datasets = ['pathmnist', 'dermamnist', 'octmnist', 'retinamnist', 'bloodmnist', 'breastmnist']
+        
+        return {
+            'name': dataset_display_name,
+            'num_classes': len(info['label']),
+            'num_channels': 3 if MEDMNIST_DATASET in rgb_datasets else 1,
+            'class_names': [info['label'][str(i)] for i in range(len(info['label']))],
+            'image_size': 28
+        }
+    else:
+        raise ValueError(f"未知的数据集模式: {DATASET_MODE}")
+
+# 打印当前配置
+print(f"数据集模式: {DATASET_MODE}")
+if DATASET_MODE == 'med_mnist':
+    print(f"MedMNIST 子数据集: {MEDMNIST_DATASET}")
 
 # 定义网络结构
 class Net(nn.Module):
-    def __init__(self):
+    def __init__(self, num_classes=10, num_channels=1):
         super(Net, self).__init__()
-        self.conv1 = nn.Conv2d(1, 20, 5, 1)
+        self.num_classes = num_classes
+        self.num_channels = num_channels
+        
+        self.conv1 = nn.Conv2d(num_channels, 20, 5, 1)
         self.conv2 = nn.Conv2d(20, 50, 5, 1)
         self.fc1 = nn.Linear(4*4*50, 500)
-        self.fc2 = nn.Linear(500, 10)
+        self.fc2 = nn.Linear(500, num_classes)
         self._initialize_weights()
 
     def _initialize_weights(self):
@@ -61,50 +120,115 @@ class Net(nn.Module):
         return x
 
 
-def load_fashion_mnist(batch_size=256):
-    """加载 Fashion-MNIST 数据集，带进度条显示下载进度
+def load_dataset(batch_size=256):
+    """统一数据加载接口，支持 Fashion-MNIST 和 MedMNIST
     归一化参数基于训练集计算，然后同时应用于训练集和测试集
     """
-    print("正在加载 Fashion-MNIST 数据集...")
+    config = get_dataset_config()
+    num_channels = config['num_channels']
     
-    # 先加载原始数据（不归一化）以计算统计值
-    raw_transform = transforms.ToTensor()
+    print(f"正在加载 {config['name']} 数据集...")
     
-    raw_train = datasets.FashionMNIST(
-        root='./data', 
-        train=True, 
-        download=True, 
-        transform=raw_transform
-    )
-    
-    # 计算训练集的均值和标准差
-    loader = DataLoader(raw_train, batch_size=len(raw_train), shuffle=False)
-    data = next(iter(loader))[0]
-    mean = data.mean().item()
-    std = data.std().item()
-    print(f"训练集统计值: 均值={mean:.4f}, 标准差={std:.4f}")
-    
-    # 使用训练集统计值构建归一化变换
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize((mean,), (std,))
-    ])
-    
-    # 重新加载训练集（带归一化）
-    train_dataset = datasets.FashionMNIST(
-        root='./data', 
-        train=True, 
-        download=False,  # 已下载
-        transform=transform
-    )
-    
-    # 加载测试集，使用训练集的归一化参数
-    test_dataset = datasets.FashionMNIST(
-        root='./data', 
-        train=False, 
-        download=True, 
-        transform=transform
-    )
+    if DATASET_MODE == 'fashion_mnist':
+        # 先加载原始数据（不归一化）以计算统计值
+        raw_transform = transforms.ToTensor()
+        
+        raw_train = datasets.FashionMNIST(
+            root='./data', 
+            train=True, 
+            download=True, 
+            transform=raw_transform
+        )
+        
+        # 计算训练集的均值和标准差
+        loader = DataLoader(raw_train, batch_size=len(raw_train), shuffle=False)
+        data = next(iter(loader))[0]
+        mean = data.mean().item()
+        std = data.std().item()
+        print(f"训练集统计值: 均值={mean:.4f}, 标准差={std:.4f}")
+        
+        # 使用训练集统计值构建归一化变换
+        transform = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize((mean,), (std,))
+        ])
+        
+        # 重新加载训练集（带归一化）
+        train_dataset = datasets.FashionMNIST(
+            root='./data', 
+            train=True, 
+            download=False,
+            transform=transform
+        )
+        
+        # 加载测试集，使用训练集的归一化参数
+        test_dataset = datasets.FashionMNIST(
+            root='./data', 
+            train=False, 
+            download=True, 
+            transform=transform
+        )
+        
+    elif DATASET_MODE == 'med_mnist':
+        # 动态导入指定的 MedMNIST 数据集类
+        dataset_class_name = MEDMNIST_DATASET[:-5].capitalize() + 'MNIST'  # 移除末尾的'mnist'，添加'MNIST'
+        dataset_module = __import__('medmnist', fromlist=[dataset_class_name])
+        DatasetClass = getattr(dataset_module, dataset_class_name)
+        
+        # 加载原始数据计算统计值
+        raw_train = DatasetClass(split='train', download=True, root='./data/medmnist')
+        
+        # 计算训练集的均值和标准差
+        if num_channels == 1:
+            # 灰度图像
+            all_data = np.array([raw_train[i][0] for i in range(len(raw_train))])
+            mean = float(all_data.mean()) / 255.0
+            std = float(all_data.std()) / 255.0
+        else:
+            # RGB图像，逐通道计算
+            all_data = np.array([raw_train[i][0] for i in range(len(raw_train))])
+            mean = [float(all_data[:, :, :, i].mean()) / 255.0 for i in range(num_channels)]
+            std = [float(all_data[:, :, :, i].std()) / 255.0 for i in range(num_channels)]
+        
+        print(f"训练集统计值: 均值={mean}, 标准差={std}")
+        
+        # 定义归一化变换
+        if num_channels == 1:
+            transform = transforms.Compose([
+                transforms.ToTensor(),
+                transforms.Normalize((mean,), (std,))
+            ])
+        else:
+            transform = transforms.Compose([
+                transforms.ToTensor(),
+                transforms.Normalize(mean, std)
+            ])
+        
+        # 创建包装类以应用变换
+        class MedMNISTWrapper:
+            def __init__(self, medmnist_dataset, transform=None):
+                self.dataset = medmnist_dataset
+                self.transform = transform
+                self.labels = medmnist_dataset.labels
+                
+            def __len__(self):
+                return len(self.dataset)
+                
+            def __getitem__(self, idx):
+                img, label = self.dataset[idx]
+                if self.transform:
+                    img = self.transform(img)
+                # 确保label是标量
+                if isinstance(label, np.ndarray):
+                    label = label.item() if label.size == 1 else label[0]
+                return img, label
+        
+        # 加载数据集并应用变换
+        train_data_raw = DatasetClass(split='train', download=False, root='./data/medmnist')
+        test_data_raw = DatasetClass(split='test', download=False, root='./data/medmnist')
+        
+        train_dataset = MedMNISTWrapper(train_data_raw, transform=transform)
+        test_dataset = MedMNISTWrapper(test_data_raw, transform=transform)
     
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
@@ -112,7 +236,7 @@ def load_fashion_mnist(batch_size=256):
     print(f"训练集大小: {len(train_dataset)}")
     print(f"测试集大小: {len(test_dataset)}")
     
-    return train_loader, test_loader
+    return train_loader, test_loader, config['num_classes'], config['class_names']
 
 
 def test(model, test_loader, show_progress=True):
@@ -152,16 +276,27 @@ def test_with_predictions(model, test_loader, show_progress=True):
     return np.array(all_preds), np.array(all_targets)
 
 
-def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
+def train_model(epochs=50, learning_rate=1e-3, batch_size=256):
     """训练 DNN 模型，返回训练历史"""
     print("="*60)
     print("第1步: 训练深度神经网络 (DNN)")
     print("="*60)
     
-    train_loader, test_loader = load_fashion_mnist(batch_size=batch_size)
-    model = Net().to(device)
+    # 加载数据集并获取配置信息
+    train_loader, test_loader, num_classes, class_names = load_dataset(batch_size=batch_size)
+    config = get_dataset_config()
+    
+    # 创建模型（根据数据集配置通道数和类别数）
+    model = Net(num_classes=num_classes, num_channels=config['num_channels']).to(device)
+    print(f"模型配置: 输入通道={config['num_channels']}, 输出类别={num_classes}")
+    
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)#新增weight decay
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    
+    # 使用 CosineAnnealingLR 学习率调度器
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    print(f"使用 CosineAnnealingLR 调度器，T_max={epochs}")
+    
     best_accuracy = 0
     
     # 记录训练历史
@@ -169,17 +304,11 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
         'train_loss': [],
         'train_accuracy': [],
         'test_accuracy': [],
-        'epochs': []
+        'epochs': [],
+        'learning_rates': []
     }
     
     for epoch in range(0, epochs):
-        # 学习率衰减
-        if epoch % step_lr == 0 and epoch > 0:
-            learning_rate = learning_rate * 0.1
-            for param_group in optimizer.param_groups:
-                param_group['lr'] = learning_rate
-            print(f"学习率调整为: {learning_rate}")
-        
         # 训练阶段
         model.train()
         train_loss = 0
@@ -214,12 +343,16 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
         history['train_accuracy'].append(train_accuracy)
         history['test_accuracy'].append(test_accuracy)
         history['epochs'].append(epoch + 1)
+        history['learning_rates'].append(optimizer.param_groups[0]['lr'])
         
         # 保存最佳模型
         if test_accuracy > best_accuracy:
             torch.save(model.state_dict(), 'trained_model.pt')
             best_accuracy = test_accuracy
             print(f"  -> 保存最佳模型 (准确率: {best_accuracy:.2f}%)")
+        
+        # 更新学习率
+        scheduler.step()
     
     print(f"\n训练完成! 最佳准确率: {best_accuracy:.2f}%")
     return model, train_loader, test_loader, history
@@ -234,7 +367,8 @@ def plot_training_curves(history, save_path='training_curves.png', csv_path='tra
         'Epoch': history['epochs'],
         'Train_Loss': history['train_loss'],
         'Train_Accuracy': history['train_accuracy'],
-        'Test_Accuracy': history['test_accuracy']
+        'Test_Accuracy': history['test_accuracy'],
+        'Learning_Rate': history['learning_rates']
     })
     df.to_csv(csv_path, index=False, float_format='%.6f')
     print(f"训练数据已保存至: {csv_path}")
@@ -304,17 +438,21 @@ def plot_accuracy_comparison(dnn_accuracy, mdnn_accuracy, save_path='accuracy_co
     plt.close()
 
 
-def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
+def plot_confusion_matrix(y_true, y_pred, class_names=None, save_path='confusion_matrix.png'):
     """绘制混淆矩阵"""
-    # Fashion-MNIST类别名称
-    class_names = ['T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat',
-                   'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot']
+    # 获取类别名称
+    if class_names is None:
+        config = get_dataset_config()
+        class_names = config['class_names']
     
     # 计算混淆矩阵
     cm = confusion_matrix(y_true, y_pred)
     cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
     
-    fig, ax = plt.subplots(figsize=(12, 10))
+    # 根据类别数量调整图形大小
+    num_classes = len(class_names)
+    figsize = max(10, num_classes * 0.8)
+    fig, ax = plt.subplots(figsize=(figsize, figsize * 0.8))
     
     # 使用seaborn绘制热力图
     sns.heatmap(cm_normalized, annot=True, fmt='.2f', cmap='Blues',
@@ -323,7 +461,8 @@ def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
     
     ax.set_xlabel('Predicted Label', fontsize=14)
     ax.set_ylabel('True Label', fontsize=14)
-    ax.set_title('Fashion-MNIST Confusion Matrix (Normalized)', fontsize=16, fontweight='bold')
+    config = get_dataset_config()
+    ax.set_title(f'{config["name"]} Confusion Matrix (Normalized)', fontsize=16, fontweight='bold')
     
     plt.xticks(rotation=45, ha='right')
     plt.yticks(rotation=0)
@@ -355,7 +494,7 @@ def convert_to_mdnn(model, test_loader):
         tile_shape=(128, 128),
         max_input_voltage=0.3,
         scaling_routine=naive_scale,
-        ADC_resolution=8,
+        ADC_resolution=16,
         ADC_overflow_rate=0.,
         quant_method='linear'
     )
@@ -390,21 +529,24 @@ def main():
     # 设置随机种子
     set_seed(42)
     
+    # 获取数据集配置信息
+    config = get_dataset_config()
+    
     print("="*60)
-    print("MemTorch Fashion-MNIST 演示")
+    print(f"MemTorch {config['name']} 演示")
     print("="*60)
+    print(f"数据集: {config['name']}")
+    print(f"类别数: {config['num_classes']}, 输入通道: {config['num_channels']}")
     
     # 训练参数
-    epochs = 20
+    epochs = 50
     learning_rate = 1e-3  # Adam 适合较小的学习率
-    step_lr = 5
     batch_size = 256
     
     # 1. 训练 DNN
     model, train_loader, test_loader, history = train_model(
         epochs=epochs,
         learning_rate=learning_rate,
-        step_lr=step_lr,
         batch_size=batch_size
     )
     
@@ -440,4 +582,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
