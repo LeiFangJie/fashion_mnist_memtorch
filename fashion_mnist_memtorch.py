@@ -39,7 +39,7 @@ print(f"使用设备: {device}")
 # 数据集模式配置 - 修改此处切换数据集
 # ==========================================
 # 可选值: 'fashion_mnist' 或 'med_mnist'
-DATASET_MODE = 'med_mnist'  # <-- 修改这里切换模式
+DATASET_MODE = 'fashion_mnist'  # <-- 修改这里切换模式
 
 # MedMNIST 子数据集配置（仅在 DATASET_MODE='med_mnist' 时生效）
 # 可选: 'pathmnist', 'chestmnist', 'dermamnist', 'octmnist', 
@@ -236,6 +236,13 @@ def load_dataset(batch_size=256):
     print(f"训练集大小: {len(train_dataset)}")
     print(f"测试集大小: {len(test_dataset)}")
     
+    # Step 4: 打印数据一致性（防止 train/test 混淆）
+    print("\n[DEBUG] Dataset sanity check:")
+    train_sample, train_label = train_dataset[0]
+    test_sample, test_label = test_dataset[0]
+    print(f"Train label: {train_label}, Test label: {test_label}")
+    print(f"Train mean: {train_sample.mean().item():.4f}, Test mean: {test_sample.mean().item():.4f}")
+    
     return train_loader, test_loader, config['num_classes'], config['class_names']
 
 
@@ -290,6 +297,26 @@ def train_model(epochs=50, learning_rate=1e-3, batch_size=256):
     model = Net(num_classes=num_classes, num_channels=config['num_channels']).to(device)
     print(f"模型配置: 输入通道={config['num_channels']}, 输出类别={num_classes}")
     
+    # Step 5: 检查是否加载了旧权重
+    import os
+    if os.path.exists('trained_model.pt'):
+        print("[WARNING] trained_model.pt exists. Make sure you're NOT loading it unintentionally.")
+    
+    # Step 1: 验证未训练模型的准确率
+    print("\n[DEBUG] Evaluating untrained model...")
+    init_acc = test(model, test_loader)
+    print(f"[DEBUG] Initial (untrained) test accuracy: {init_acc:.2f}%")
+    
+    # Step 3: 随机标签测试（检测是否存在信息泄漏）
+    print("\n[DEBUG] Running random label test...")
+    for data, target in train_loader:
+        random_target = torch.randint(0, num_classes, target.shape)
+        output = model(data.to(device))
+        pred = output.data.max(1)[1]
+        acc = pred.eq(random_target.to(device)).float().mean()
+        print(f"[DEBUG] Random label accuracy: {acc.item()*100:.2f}%")
+        break
+    
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     
@@ -330,6 +357,13 @@ def train_model(epochs=50, learning_rate=1e-3, batch_size=256):
                 train_total += target.size(0)
                 num_batches += 1
                 pbar.set_postfix({'loss': f'{loss.item():.4f}'})
+                
+                # Step 2: 验证第一个batch后的准确率
+                if epoch == 0 and batch_idx == 0:
+                    print("\n[DEBUG] After FIRST batch update:")
+                    acc_after_1batch = test(model, test_loader, show_progress=False)
+                    print(f"[DEBUG] Accuracy after 1 batch: {acc_after_1batch:.2f}%")
+                    break
         
         avg_loss = train_loss / num_batches
         train_accuracy = 100. * train_correct / train_total
