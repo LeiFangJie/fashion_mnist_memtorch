@@ -21,25 +21,27 @@ import memtorch
 from memtorch.mn.Module import patch_model
 from memtorch.map.Input import naive_scale
 from memtorch.map.Parameter import naive_map
+from torchvision.datasets import ImageFolder
+from torch.utils.data import random_split
 
 
 # 设置设备
-device = torch.device('cpu' if 'cpu' in memtorch.__version__ else 'cuda')
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f"使用设备: {device}")
 
 
 # 定义网络结构
 class Net(nn.Module):
-    def __init__(self):
+    def __init__(self, num_classes=3):
         super(Net, self).__init__()
-        self.conv1 = nn.Conv2d(1, 20, 5, 1)
+        self.conv1 = nn.Conv2d(3, 20, 5, 1)          # 改为 3 通道
         self.conv2 = nn.Conv2d(20, 50, 5, 1)
-        self.fc1 = nn.Linear(4*4*50, 500)
-        self.fc2 = nn.Linear(500, 10)
+        self.avgpool = nn.AdaptiveAvgPool2d((4, 4))   # 新增：固定输出 4×4
+        self.fc1 = nn.Linear(4*4*50, 500)             # 固定 800 维，不再依赖输入尺寸
+        self.fc2 = nn.Linear(500, num_classes)        # 3 分类
         self._initialize_weights()
 
     def _initialize_weights(self):
-        """Kaiming初始化权重"""
         for m in self.modules():
             if isinstance(m, nn.Conv2d):
                 nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
@@ -55,62 +57,72 @@ class Net(nn.Module):
         x = F.max_pool2d(x, 2, 2)
         x = F.relu(self.conv2(x))
         x = F.max_pool2d(x, 2, 2)
+        x = self.avgpool(x)          # 固定空间维度
         x = x.view(-1, 4*4*50)
         x = F.relu(self.fc1(x))
         x = self.fc2(x)
         return x
 
 
-def load_fashion_mnist(batch_size=256):
-    """加载 Fashion-MNIST 数据集，带进度条显示下载进度
-    归一化参数基于训练集计算，然后同时应用于训练集和测试集
-    """
-    print("正在加载 Fashion-MNIST 数据集...")
+def load_custom_dataset(data_path=None,
+                        batch_size=128, img_size=128):
+    if data_path is None:
+        raise ValueError("必须指定 data_path")
+    """加载自定义 ImageFolder 数据集，应用数据增强"""
+    print(f"正在加载数据集: {data_path}")
     
-    # 先加载原始数据（不归一化）以计算统计值
-    raw_transform = transforms.ToTensor()
+    # ImageNet 标准值（RGB）
+    mean = [0.485, 0.456, 0.406]
+    std = [0.229, 0.224, 0.225]
     
-    raw_train = datasets.FashionMNIST(
-        root='./data', 
-        train=True, 
-        download=True, 
-        transform=raw_transform
-    )
-    
-    # 计算训练集的均值和标准差
-    loader = DataLoader(raw_train, batch_size=len(raw_train), shuffle=False)
-    data = next(iter(loader))[0]
-    mean = data.mean().item()
-    std = data.std().item()
-    print(f"训练集统计值: 均值={mean:.4f}, 标准差={std:.4f}")
-    
-    # 使用训练集统计值构建归一化变换
-    transform = transforms.Compose([
+    # 训练集：数据增强
+    train_transform = transforms.Compose([
+        transforms.Resize((img_size, img_size)),      # 300×300 -> 128×128，降低计算量
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomRotation(15),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1),
         transforms.ToTensor(),
-        transforms.Normalize((mean,), (std,))
+        transforms.Normalize(mean, std)
     ])
     
-    # 重新加载训练集（带归一化）
-    train_dataset = datasets.FashionMNIST(
-        root='./data', 
-        train=True, 
-        download=False,  # 已下载
-        transform=transform
+    # 测试集：不做增强
+    test_transform = transforms.Compose([
+        transforms.Resize((img_size, img_size)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean, std)
+    ])
+    
+    # 加载完整数据集（仅建立索引，不加载图像到内存）
+    full_dataset = ImageFolder(root=data_path)
+    total = len(full_dataset)
+    train_size = int(0.8 * total)
+    test_size = total - train_size
+    print(f"总样本: {total}, 训练集: {train_size}, 测试集: {test_size}")
+    
+    # 固定种子划分
+    train_subset, test_subset = random_split(
+        full_dataset, [train_size, test_size],
+        generator=torch.Generator().manual_seed(42)
     )
     
-    # 加载测试集，使用训练集的归一化参数
-    test_dataset = datasets.FashionMNIST(
-        root='./data', 
-        train=False, 
-        download=True, 
-        transform=transform
-    )
+    # 包装类：给不同子集应用不同 transform
+    class TransformSubset(torch.utils.data.Dataset):
+        def __init__(self, subset, transform):
+            self.subset = subset
+            self.transform = transform
+        def __getitem__(self, index):
+            x, y = self.subset[index]
+            if self.transform:
+                x = self.transform(x)
+            return x, y
+        def __len__(self):
+            return len(self.subset)
     
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+    train_dataset = TransformSubset(train_subset, train_transform)
+    test_dataset = TransformSubset(test_subset, test_transform)
     
-    print(f"训练集大小: {len(train_dataset)}")
-    print(f"测试集大小: {len(test_dataset)}")
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=True)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=0, pin_memory=True)
     
     return train_loader, test_loader
 
@@ -152,19 +164,26 @@ def test_with_predictions(model, test_loader, show_progress=True):
     return np.array(all_preds), np.array(all_targets)
 
 
-def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
-    """训练 DNN 模型，返回训练历史"""
+def train_model(data_path, epochs=50, learning_rate=1e-3, batch_size=32, img_size=224):
+    """训练 DNN 模型，使用 Cosine Annealing 学习率调度"""
     print("="*60)
     print("第1步: 训练深度神经网络 (DNN)")
     print("="*60)
     
-    train_loader, test_loader = load_fashion_mnist(batch_size=batch_size)
+    train_loader, test_loader = load_custom_dataset(data_path=data_path, batch_size=batch_size, img_size=img_size)
     model = Net().to(device)
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)#新增weight decay
-    best_accuracy = 0
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     
-    # 记录训练历史
+    # ========== 新增：余弦退火调度器 ==========
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, 
+        T_max=epochs,           # 半个余弦周期 = 总 epoch 数
+        eta_min=1e-6            # 最低学习率，避免掉到 0
+    )
+    # ==========================================
+    
+    best_accuracy = 0
     history = {
         'train_loss': [],
         'train_accuracy': [],
@@ -172,15 +191,14 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
         'epochs': []
     }
     
-    for epoch in range(0, epochs):
-        # 学习率衰减
-        if epoch % step_lr == 0 and epoch > 0:
-            learning_rate = learning_rate * 0.1
-            for param_group in optimizer.param_groups:
-                param_group['lr'] = learning_rate
-            print(f"学习率调整为: {learning_rate}")
+    for epoch in range(epochs):
+        # ========== 删除原来的阶梯衰减代码 ==========
+        # if epoch % step_lr == 0 and epoch > 0:
+        #     learning_rate = learning_rate * 0.1
+        #     ...
+        # ============================================
         
-        # 训练阶段
+        # 训练阶段（保持不变）
         model.train()
         train_loss = 0
         train_correct = 0
@@ -200,22 +218,27 @@ def train_model(epochs=20, learning_rate=1e-3, step_lr=5, batch_size=256):
                 train_correct += pred.eq(target.to(device).data.view_as(pred)).cpu().sum().item()
                 train_total += target.size(0)
                 num_batches += 1
-                pbar.set_postfix({'loss': f'{loss.item():.4f}'})
+                pbar.set_postfix({'loss': f'{loss.item():.4f}', 'lr': f'{optimizer.param_groups[0]["lr"]:.2e}'})
         
         avg_loss = train_loss / num_batches
         train_accuracy = 100. * train_correct / train_total
         
-        # 测试阶段
+        # 测试阶段（保持不变）
         test_accuracy = test(model, test_loader)
-        print(f"Epoch [{epoch+1}/{epochs}] 平均损失: {avg_loss:.4f}, 训练准确率: {train_accuracy:.2f}%, 测试准确率: {test_accuracy:.2f}%")
         
-        # 记录历史
+        # ========== 新增：调度器步进 + 打印当前 lr ==========
+        current_lr = optimizer.param_groups[0]['lr']
+        print(f"Epoch [{epoch+1}/{epochs}] 平均损失: {avg_loss:.4f}, "
+              f"训练准确率: {train_accuracy:.2f}%, 测试准确率: {test_accuracy:.2f}%, "
+              f"当前学习率: {current_lr:.2e}")
+        scheduler.step()
+        # ==========================================
+        
         history['train_loss'].append(avg_loss)
         history['train_accuracy'].append(train_accuracy)
         history['test_accuracy'].append(test_accuracy)
         history['epochs'].append(epoch + 1)
         
-        # 保存最佳模型
         if test_accuracy > best_accuracy:
             torch.save(model.state_dict(), 'trained_model.pt')
             best_accuracy = test_accuracy
@@ -305,10 +328,7 @@ def plot_accuracy_comparison(dnn_accuracy, mdnn_accuracy, save_path='accuracy_co
 
 
 def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
-    """绘制混淆矩阵"""
-    # Fashion-MNIST类别名称
-    class_names = ['T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat',
-                   'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot']
+    class_names = ['Bacterialblight', 'Brownspot', 'Leafsmut']  # 改为 3 类
     
     # 计算混淆矩阵
     cm = confusion_matrix(y_true, y_pred)
@@ -323,7 +343,7 @@ def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
     
     ax.set_xlabel('Predicted Label', fontsize=14)
     ax.set_ylabel('True Label', fontsize=14)
-    ax.set_title('Fashion-MNIST Confusion Matrix (Normalized)', fontsize=16, fontweight='bold')
+    ax.set_title('Rice Leaf Disease Confusion Matrix (Normalized)', fontsize=16, fontweight='bold')
     
     plt.xticks(rotation=45, ha='right')
     plt.yticks(rotation=0)
@@ -386,25 +406,20 @@ def set_seed(seed=42):
 
 
 def main():
-    """主函数"""
-    # 设置随机种子
     set_seed(42)
     
-    print("="*60)
-    print("MemTorch Fashion-MNIST 演示")
-    print("="*60)
-    
-    # 训练参数
+    data_path = r"D:\FAFU_work\memtorch_fashion_mnist\data\Rice Leaf Diseases Dataset\rice leaf diseases dataset"
+    batch_size = 128
+    img_size = 128
     epochs = 20
-    learning_rate = 1e-3  # Adam 适合较小的学习率
-    step_lr = 5
-    batch_size = 256
     
-    # 1. 训练 DNN
+    # ========== 删除 step_lr 参数 ==========
     model, train_loader, test_loader, history = train_model(
+        data_path=data_path,
+        img_size=img_size,
         epochs=epochs,
-        learning_rate=learning_rate,
-        step_lr=step_lr,
+        learning_rate=1e-3,
+        # step_lr=5,    # 删掉这行
         batch_size=batch_size
     )
     
