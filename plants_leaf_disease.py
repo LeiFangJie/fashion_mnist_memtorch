@@ -2,7 +2,7 @@
 MemTorch Fashion-MNIST 训练与转换脚本
 基于 Tutorial.ipynb 简化版 - 移除非理想性分析，使用 Fashion-MNIST 数据集
 """
-
+import os  # 新增：用于检测文件是否存在
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -382,7 +382,7 @@ def convert_to_mdnn(model, test_loader):
         copy.deepcopy(model),
         memristor_model=reference_memristor,
         memristor_model_params=reference_memristor_params,
-        module_parameters_to_patch=[torch.nn.Conv2d,torch.nn.Linear],
+        module_parameters_to_patch=[torch.nn.Linear],
         mapping_routine=naive_map,
         transistor=True,
         programming_routine=None,
@@ -422,33 +422,44 @@ def set_seed(seed=42):
 def main():
     set_seed(42)
     
-    # ========== 新增：定义输出文件前缀，避免与另一个实验覆盖 ==========
+    # ========== 输出文件前缀（与之前一致） ==========
     OUTPUT_PREFIX = "plant_39class_"
+    model_save_path = OUTPUT_PREFIX + 'trained_model.pt'
     
     data_path = r"D:\FAFU_work\memtorch_fashion_mnist\data\Plant_leave_diseases_dataset_with_augmentation"
     batch_size = 128
     img_size = 224
     epochs = 50
     
-    model, train_loader, test_loader, history = train_model(
-        data_path=data_path,
-        epochs=epochs,
-        learning_rate=1e-3,
-        batch_size=batch_size,
-        img_size=img_size,
-        model_save_path=OUTPUT_PREFIX + 'trained_model.pt'  # 新增参数
-    )
+    # ========== 新增：检测已有权重文件，存在则跳过训练 ==========
+    if os.path.exists(model_save_path):
+        print(f"检测到已有权重文件: {model_save_path}，跳过训练，直接加载...")
+        train_loader, test_loader = load_custom_dataset(data_path=data_path, batch_size=batch_size, img_size=img_size)
+        model = Net(num_classes=39).to(device)  # 注意：显式指定39分类
+        model.load_state_dict(torch.load(model_save_path, map_location=device))
+        print("模型权重加载完成")
+        history = None
+    else:
+        model, train_loader, test_loader, history = train_model(
+            data_path=data_path,
+            epochs=epochs,
+            learning_rate=1e-3,
+            batch_size=batch_size,
+            img_size=img_size,
+            model_save_path=model_save_path
+        )
     
-    # 绘制训练曲线 - 使用带前缀的文件名
-    plot_training_curves(history, 
-                         save_path=OUTPUT_PREFIX + 'training_curves.png',
-                         csv_path=OUTPUT_PREFIX + 'training_data.csv')
+    # 绘制训练曲线（仅在训练后存在history时绘制，避免覆盖旧图）
+    if history is not None:
+        plot_training_curves(history, 
+                             save_path=OUTPUT_PREFIX + 'training_curves.png',
+                             csv_path=OUTPUT_PREFIX + 'training_data.csv')
     
     # 获取DNN最终准确率
-    dnn_accuracy = history['test_accuracy'][-1]
+    dnn_accuracy = test(model, test_loader)
     print(f"DNN最终测试准确率: {dnn_accuracy:.2f}%")
     
-    # ========== 新增：获取并绘制DNN混淆矩阵 ==========
+    # 获取DNN预测结果并绘制混淆矩阵
     print("\n获取DNN预测结果用于混淆矩阵...")
     dnn_preds, dnn_targets = test_with_predictions(model, test_loader)
     print("绘制DNN混淆矩阵...")
@@ -458,11 +469,11 @@ def main():
     # 2. 转换为 MDNN
     mdnn_model, mdnn_accuracy, mdnn_preds, mdnn_targets = convert_to_mdnn(model, test_loader)
     
-    # 绘制DNN vs MDNN准确率对比 - 使用带前缀的文件名
+    # 绘制DNN vs MDNN准确率对比
     plot_accuracy_comparison(dnn_accuracy, mdnn_accuracy, 
                              save_path=OUTPUT_PREFIX + 'accuracy_comparison.png')
     
-    # 绘制MDNN混淆矩阵 - 使用带前缀的文件名
+    # 绘制MDNN混淆矩阵
     print("\n使用MDNN测试结果绘制混淆矩阵...")
     plot_confusion_matrix(mdnn_targets, mdnn_preds, 
                           save_path=OUTPUT_PREFIX + 'confusion_matrix_mdnn.png')
@@ -470,14 +481,14 @@ def main():
     print("\n" + "="*60)
     print("所有步骤完成!")
     print("生成的图表文件:")
-    print(f"  - {OUTPUT_PREFIX}training_curves.png (训练损失和准确率曲线)")
-    print(f"  - {OUTPUT_PREFIX}training_data.csv (训练数据CSV)")
+    if history is not None:
+        print(f"  - {OUTPUT_PREFIX}training_curves.png (训练损失和准确率曲线)")
+        print(f"  - {OUTPUT_PREFIX}training_data.csv (训练数据CSV)")
     print(f"  - {OUTPUT_PREFIX}trained_model.pt (最佳模型权重)")
     print(f"  - {OUTPUT_PREFIX}accuracy_comparison.png (DNN vs MDNN准确率对比)")
     print(f"  - {OUTPUT_PREFIX}confusion_matrix_dnn.png (DNN混淆矩阵)")
     print(f"  - {OUTPUT_PREFIX}confusion_matrix_mdnn.png (MDNN混淆矩阵)")
     print("="*60)
-
 
 if __name__ == "__main__":
     main()
