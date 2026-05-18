@@ -348,21 +348,34 @@ def plot_confusion_matrix(y_true, y_pred, save_path='confusion_matrix.png'):
     cm = confusion_matrix(y_true, y_pred)
     cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
     
-    fig, ax = plt.subplots(figsize=(12, 10))
+    # ========== 修改：大幅增大画布，适应39类密集标签 ==========
+    fig, ax = plt.subplots(figsize=(18, 16))
     
     # 使用seaborn绘制热力图
-    sns.heatmap(cm_normalized, annot=True, fmt='.2f', cmap='Blues',
-                xticklabels=class_names, yticklabels=class_names,
-                square=True, cbar_kws={'label': 'Normalized Accuracy'})
+    sns.heatmap(
+        cm_normalized, 
+        annot=True, 
+        fmt='.2f', 
+        cmap='Blues',
+        xticklabels=class_names, 
+        yticklabels=class_names,
+        square=True,               # 改为False让格子自适应，避免强行正方形挤扁
+        annot_kws={"size": 8},      # 格内数字字体缩小到6pt
+        cbar_kws={'label': 'Normalized Accuracy', 'shrink': 0.8}  # 色条也缩小一点
+    )
     
-    ax.set_xlabel('Predicted Label', fontsize=14)
-    ax.set_ylabel('True Label', fontsize=14)
-    ax.set_title('Rice Leaf Disease Confusion Matrix (Normalized)', fontsize=16, fontweight='bold')
+    ax.set_xlabel('Predicted Label', fontsize=11)
+    ax.set_ylabel('True Label', fontsize=11)
+    # ========== 修改：修正标题（原代码误写成了Rice） ==========
+    ax.set_title('Plant Leaf Disease Confusion Matrix (Normalized)', fontsize=14, fontweight='bold', pad=20)
     
-    plt.xticks(rotation=45, ha='right')
-    plt.yticks(rotation=0)
+    # ========== 修改：标签字体缩小、旋转、对齐，避免重叠 ==========
+    plt.xticks(rotation=60, ha='right', fontsize=8)
+    plt.yticks(rotation=0, fontsize=8)
+    
     plt.tight_layout()
-    plt.savefig(save_path, dpi=150, bbox_inches='tight')
+    # ========== 修改：提高DPI到300，确保放大后仍清晰 ==========
+    plt.savefig(save_path, dpi=300, bbox_inches='tight')
     print(f"混淆矩阵已保存至: {save_path}")
     plt.close()
 
